@@ -125,6 +125,11 @@ jobs:
           path: tools/release/work/ios-v8/*/aarch64-apple-ios
           key: ${{ runner.os }}-${{ runner.arch }}-ios-v8-${{ steps.ios-build-toolchain.outputs.hash }}-${{ hashFiles('tools/build_scripts/prepare_ios_v8.py', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock') }}
 
+      - name: Install TypeScript compiler
+        run: |
+          mkdir -p .ci-tools/typescript
+          npm install --prefix .ci-tools/typescript --no-save typescript
+
       - name: Bundle models.dev catalog
         run: python3 tools/build_scripts/models_dev_bundle.py
      
