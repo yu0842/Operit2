@@ -169,6 +169,16 @@ jobs:
           rustup target add aarch64-apple-ios
           python3 tools/build_scripts/prepare_ios_v8.py --target aarch64-apple-ios --env-file tools/release/work/ios-v8/device.env
 
+      - name: Install Emscripten
+        uses: emscripten-core/setup-emsdk@v16
+        with:
+          version: 5.0.1
+
+      - name: Configure Emscripten compiler
+        run: |
+          echo "EMXX=$(command -v em++)" >> "$GITHUB_ENV"
+          em++ --version
+
       - name: Build and package unsigned iOS app
         run: python3 tools/build_scripts/build_flutter_ios.py
 
