@@ -133,7 +133,7 @@ jobs:
       - name: Install TypeScript compiler
         run: |
           mkdir -p .ci-tools/typescript
-          npm install --prefix .ci-tools/typescript --no-save typescript
+          npm install --prefix .ci-tools/typescript typescript@5.9.2 --no-save
 
       - name: Bundle models.dev catalog
         run: python3 tools/build_scripts/models_dev_bundle.py
