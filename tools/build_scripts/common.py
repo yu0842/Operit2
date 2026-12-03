@@ -53,19 +53,15 @@ def run(command: list[str | Path], cwd: Path = REPO_ROOT, env: dict[str, str] | 
         cwd=cwd,
         env=merged_env,
         check=False,
-        stderr=subprocess.PIPE,
         text=True,
         errors="replace",
         **subprocess_options,
     )
-    if completed.returncode != 0:
-        stderr_output = (completed.stderr or "").strip()
-        if stderr_output:
-            print(stderr_output, file=sys.stderr, flush=True)
-        raise RuntimeError(
-            f"Command failed with exit code {completed.returncode}: "
-            + " ".join(str(part) for part in command)
-        )
+   if completed.returncode != 0:
+    raise RuntimeError(
+        f"Command failed with exit code {completed.returncode}: "
+        + " ".join(str(part) for part in command)
+    )
 
 
 def require_command(name: str) -> str:
