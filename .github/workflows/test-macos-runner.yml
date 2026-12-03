@@ -1,0 +1,32 @@
+
+name: Test macOS Runner
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-macos:
+    runs-on: macos-15
+    timeout-minutes: 10
+
+    steps:
+      - name: Check macOS Runner
+        run: |
+          echo "Runner started successfully"
+          echo "========== System =========="
+          uname -a
+          sw_vers
+
+      - name: Check Xcode
+        run: |
+          echo "========== Xcode =========="
+          xcodebuild -version
+
+      - name: Check disk space
+        run: |
+          echo "========== Disk =========="
+          df -h
+
+      - name: Test completed
+        run: |
+          echo "MACOS_RUNNER_TEST_SUCCESS"
