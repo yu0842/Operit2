@@ -124,12 +124,12 @@ jobs:
           } | shasum -a 256 | awk '{ print $1 }')"
           echo "hash=$toolchain_hash" >> "$GITHUB_OUTPUT"
 
-      - name: Cache source-built iOS V8
-        uses: actions/cache@v4
+      - name: Restore source-built iOS V8 cache
+        uses: actions/cache/restore@v4
         with:
           path: tools/release/work/ios-v8/*/aarch64-apple-ios
           key: ${{ runner.os }}-${{ runner.arch }}-ios-v8-${{ steps.ios-build-toolchain.outputs.hash }}-${{ hashFiles('tools/build_scripts/prepare_ios_v8.py', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock') }}
-
+     
       - name: Install TypeScript compiler
         run: |
           mkdir -p .ci-tools/typescript
@@ -168,6 +168,12 @@ jobs:
         run: |
           rustup target add aarch64-apple-ios
           python3 tools/build_scripts/prepare_ios_v8.py --target aarch64-apple-ios --env-file tools/release/work/ios-v8/device.env
+
+      - name: Save source-built iOS V8 cache
+        uses: actions/cache/save@v4
+        with:
+          path: tools/release/work/ios-v8/*/aarch64-apple-ios
+          key: ${{ runner.os }}-${{ runner.arch }}-ios-v8-${{ steps.ios-build-toolchain.outputs.hash }}-${{ hashFiles('tools/build_scripts/prepare_ios_v8.py', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock') }}
 
       - name: Install Emscripten
         uses: emscripten-core/setup-emsdk@v16
