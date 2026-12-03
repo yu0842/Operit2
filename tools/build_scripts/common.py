@@ -31,7 +31,7 @@ _plugin_assets_prepared = False
 def run(command: list[str | Path], cwd: Path = REPO_ROOT, env: dict[str, str] | None = None) -> None:
     """Run a command without opening child console windows on Windows.
 
-    The child's stderr is captured and printed when the command fails, so build
+    The child's output is streamed directly so build logs show live progress.
     failures carry the actual compiler/tool error instead of a bare exit code.
     """
     print("+ " + " ".join(str(part) for part in command), flush=True)
@@ -48,6 +48,7 @@ def run(command: list[str | Path], cwd: Path = REPO_ROOT, env: dict[str, str] | 
         startupinfo.wShowWindow = subprocess.SW_HIDE
         subprocess_options["startupinfo"] = startupinfo
         subprocess_options["creationflags"] = subprocess.CREATE_NO_WINDOW
+   
     completed = subprocess.run(
         [str(part) for part in command],
         cwd=cwd,
@@ -57,11 +58,11 @@ def run(command: list[str | Path], cwd: Path = REPO_ROOT, env: dict[str, str] | 
         errors="replace",
         **subprocess_options,
     )
-   if completed.returncode != 0:
-    raise RuntimeError(
-        f"Command failed with exit code {completed.returncode}: "
-        + " ".join(str(part) for part in command)
-    )
+    if completed.returncode != 0:
+        raise RuntimeError(
+            f"Command failed with exit code {completed.returncode}: "
+            + " ".join(str(part) for part in command)
+        )
 
 
 def require_command(name: str) -> str:
