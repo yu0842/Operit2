@@ -139,10 +139,16 @@ jobs:
         run: python3 tools/build_scripts/models_dev_bundle.py
      
       - name: Build iOS ARM64 runtime
-        run: bash tools/ios-runtime/arm64/build.sh ios
+        env:
+          OPERIT_ARM64_DEPLOYMENT_TARGET: "16.4"
+        run: |
+          echo "[$(date -u +%FT%TZ)] Prebuilding ARM64 runtime for iOS 16.4"
+          bash tools/ios-runtime/arm64/build.sh ios
+          test -s tools/ios-runtime/arm64/build/ios/liboperit_arm64.a
+          echo "[$(date -u +%FT%TZ)] ARM64 runtime prebuild complete"
 
-      - name: Cache Cargo outputs
-        uses: actions/cache@v4
+      - name: Restore Cargo outputs cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/git
@@ -185,7 +191,32 @@ jobs:
           echo "EMXX=$(command -v em++)" >> "$GITHUB_ENV"
           em++ --version
 
+      - name: Prebuild iOS Rust bridge
+        run: |
+          echo "[$(date -u +%FT%TZ)] Preparing repository Python environment"
+          python3 -c "import sys; sys.path.insert(0, 'tools/build_scripts'); from common import prepare_python_command; prepare_python_command()"
+          echo "[$(date -u +%FT%TZ)] Building iOS Rust bridge before Xcode"
+          PROJECT_DIR="$GITHUB_WORKSPACE/apps/flutter/app/ios" PLATFORM_NAME=iphoneos ARCHS=arm64 bash apps/flutter/app/ios/build_rust_bridge.sh
+          test -s apps/flutter/app/ios/Flutter/ephemeral/rust/iphoneos/arm64/liboperit_flutter_bridge.a
+          echo "[$(date -u +%FT%TZ)] Rust bridge prebuild complete"
+
+      - name: Save Cargo outputs cache
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/git
+            ~/.cargo/registry
+            core/target
+            apps/flutter/native/operit-flutter-bridge/target
+            hosts/apple/target
+            hosts/web/target
+            target/operit-build-tools
+          key: ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN_VERSION }}-cargo-ios-${{ github.run_id }}-${{ hashFiles('core/Cargo.lock', 'core/crates/**/Cargo.toml', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock', 'apps/flutter/native/operit-flutter-bridge/Cargo.toml', 'hosts/apple/Cargo.lock', 'hosts/apple/Cargo.toml', 'hosts/web/Cargo.lock', 'hosts/web/Cargo.toml') }}
+
       - name: Build and package unsigned iOS app
+        env:
+          OPERIT_RUST_BRIDGE_PREBUILT: "1"
+          OPERIT_ARM64_PREBUILT_LIBRARY: ${{ github.workspace }}/tools/ios-runtime/arm64/build/ios/liboperit_arm64.a
         run: python3 tools/build_scripts/build_flutter_ios.py
 
       - name: Upload unsigned iOS app artifact
