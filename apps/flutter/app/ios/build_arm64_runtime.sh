@@ -21,6 +21,7 @@ if [[ ! -f "$archive" || -L "$archive" ]]; then
 fi
 output_dir="${DERIVED_FILE_DIR:?Xcode DERIVED_FILE_DIR is required}/Arm64Runtime"
 mkdir -p "$output_dir"
+printf '[%s] ARM64 runtime phase started (target=%s)\n' "$(date -u +%FT%TZ)" "$target"
 export OPERIT_ARM64_BUILD_DIR="$output_dir/build"
 export OPERIT_ARM64_BUILD_TYPE=Release
 export OPERIT_ARM64_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-16.4}"
@@ -47,10 +48,22 @@ if [[ -n "$aot_profile" ]]; then
         "-DOPERIT_ARM64_GUEST_AOT_REGISTER_MEMORY=ON"
     )
 fi
-bash "$repo_dir/tools/ios-runtime/arm64/build.sh" "$target" "${aot_args[@]}"
-if ! cmp -s "$OPERIT_ARM64_BUILD_DIR/liboperit_arm64.a" "$output_dir/liboperit_arm64.a"; then
-    cp "$OPERIT_ARM64_BUILD_DIR/liboperit_arm64.a" "$output_dir/.liboperit_arm64.a.tmp"
+prebuilt_library="${OPERIT_ARM64_PREBUILT_LIBRARY:-}"
+if [[ -n "$prebuilt_library" ]]; then
+    if [[ ! -s "$prebuilt_library" ]]; then
+        printf 'Configured prebuilt ARM64 runtime library is missing or empty: %s\n' "$prebuilt_library" >&2
+        exit 1
+    fi
+    printf '[%s] Reusing prebuilt ARM64 runtime: %s\n' "$(date -u +%FT%TZ)" "$prebuilt_library"
+    cp "$prebuilt_library" "$output_dir/.liboperit_arm64.a.tmp"
     mv -f "$output_dir/.liboperit_arm64.a.tmp" "$output_dir/liboperit_arm64.a"
+else
+    printf '[%s] Building ARM64 runtime inside Xcode\n' "$(date -u +%FT%TZ)"
+    bash "$repo_dir/tools/ios-runtime/arm64/build.sh" "$target" "${aot_args[@]}"
+    if ! cmp -s "$OPERIT_ARM64_BUILD_DIR/liboperit_arm64.a" "$output_dir/liboperit_arm64.a"; then
+        cp "$OPERIT_ARM64_BUILD_DIR/liboperit_arm64.a" "$output_dir/.liboperit_arm64.a.tmp"
+        mv -f "$output_dir/.liboperit_arm64.a.tmp" "$output_dir/liboperit_arm64.a"
+    fi
 fi
 python3 "$repo_dir/tools/ios-runtime/arm64/package_rootfs.py" \
     --archive "$archive" --output "$output_dir/arm64-rootfs.tar.gz"
