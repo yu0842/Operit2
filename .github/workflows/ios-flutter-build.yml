@@ -1,8 +1,12 @@
-name: iOS Flutter Build
+name: iOS Xcode Diagnostics
 
 on:
   workflow_dispatch:
-  workflow_call:
+  push:
+    branches:
+      - diagnostics/ios-xcode-live-20261208
+    paths:
+      - .github/workflows/ios-flutter-build.yml
 jobs:
   build-arm64-rootfs:
     runs-on: ubuntu-24.04
@@ -41,7 +45,7 @@ jobs:
   build-ios:
     needs: build-arm64-rootfs
     runs-on: macos-15
-    timeout-minutes: 360
+    timeout-minutes: 150
     env:
       RUSTFLAGS: -Awarnings
       RUST_TOOLCHAIN_VERSION: 1.95.0
@@ -213,11 +217,134 @@ jobs:
             target/operit-build-tools
           key: ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN_VERSION }}-cargo-ios-${{ github.run_id }}-${{ hashFiles('core/Cargo.lock', 'core/crates/**/Cargo.toml', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock', 'apps/flutter/native/operit-flutter-bridge/Cargo.toml', 'hosts/apple/Cargo.lock', 'hosts/apple/Cargo.toml', 'hosts/web/Cargo.lock', 'hosts/web/Cargo.toml') }}
 
-      - name: Build and package unsigned iOS app
+      - name: Prepare Flutter and CocoaPods without building
+        run: |
+          mkdir -p "$RUNNER_TEMP/operit-ios-diagnostics"
+          python3 -u - <<'PY' 2>&1 | tee "$RUNNER_TEMP/operit-ios-diagnostics/flutter-config.log"
+          import sys
+          sys.path.insert(0, "tools/build_scripts")
+          import build_flutter_ios as ios
+          ios.prepare_apple_sherpa()
+          ios.prepare_plugin_assets()
+          ios.require_command("cargo")
+          flutter = ios.flutter_command()
+          ios.generate_dart_proxy_artifacts()
+          ios.prepare_python_command()
+          ios.flutter_pub_get()
+          ios.run([flutter, "build", "ios", "--release", "--no-pub", "--no-codesign", "--config-only", "-v"],
+                  cwd=ios.FLUTTER_APP_DIR)
+          PY
+
+      - name: Diagnose Xcode Release build with live output
+        working-directory: apps/flutter/app/ios
+        timeout-minutes: 35
         env:
           OPERIT_RUST_BRIDGE_PREBUILT: "1"
           OPERIT_ARM64_PREBUILT_LIBRARY: ${{ github.workspace }}/tools/ios-runtime/arm64/build/ios/liboperit_arm64.a
-        run: python3 tools/build_scripts/build_flutter_ios.py
+          NSUnbufferedIO: "YES"
+        run: |
+          python3 -u - <<'PY' 2>&1 | tee "$RUNNER_TEMP/operit-ios-diagnostics/xcodebuild.log"
+          import datetime, os, shlex, signal, subprocess, sys, threading
+          from pathlib import Path
+
+          diag = Path(os.environ["RUNNER_TEMP"]) / "operit-ios-diagnostics"
+          build_dir = Path(os.environ["GITHUB_WORKSPACE"]) / "apps/flutter/app/build/ios"
+          cmd = [
+              "/usr/bin/arch", "-arm64e", "xcrun", "xcodebuild",
+              "-configuration", "Release", "VERBOSE_SCRIPT_LOGGING=YES",
+              "-workspace", "Runner.xcworkspace", "-scheme", "Runner",
+              f"BUILD_DIR={build_dir}", "-sdk", "iphoneos", "-destination", "generic/platform=iOS",
+              "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", "CODE_SIGNING_IDENTITY=",
+              "-resultBundlePath", str(diag / "release.xcresult"), "-resultBundleVersion", "3",
+              "FLUTTER_SUPPRESS_ANALYTICS=true", "COMPILER_INDEX_STORE_ENABLE=NO",
+          ]
+
+          def stamp():
+              return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+          print(f"[{stamp()}] {shlex.join(cmd)}", flush=True)
+          proc = subprocess.Popen(cmd, start_new_session=True)
+          stop = threading.Event()
+
+          def snapshot():
+              listing = subprocess.run(
+                  ["/bin/ps", "-axo", "pid,ppid,pgid,etime,time,%cpu,state,comm"],
+                  capture_output=True, text=True, timeout=5, check=True
+              ).stdout
+              with (diag / "processes.log").open("a", encoding="utf-8") as log:
+                  log.write(f"\n[{stamp()}] xcodebuild PID/PGID {proc.pid}\n{listing}")
+              print(f"[{stamp()}] Saved process snapshot", flush=True)
+
+          def periodic():
+              while not stop.is_set():
+                  try:
+                      snapshot()
+                  except (OSError, subprocess.SubprocessError) as err:
+                      print(f"Process snapshot unavailable: {err}", flush=True)
+                  stop.wait(60)
+
+          watcher = threading.Thread(target=periodic, daemon=True)
+          watcher.start()
+          try:
+              status = proc.wait(timeout=30 * 60)
+          except subprocess.TimeoutExpired:
+              print(f"[{stamp()}] Diagnostic deadline reached; sampling before cancellation", flush=True)
+              try:
+                  snapshot()
+                  listing = subprocess.run(
+                      ["/usr/bin/pgrep", "-x", "SWBBuildService"], capture_output=True,
+                      text=True, timeout=5, check=False
+                  ).stdout
+                  for pid in [str(proc.pid), *listing.split()[:2]]:
+                      try:
+                          with (diag / "sampling-status.log").open("a", encoding="utf-8") as log:
+                              subprocess.run(
+                                  ["/usr/bin/sample", pid, "3", "10", "-file", str(diag / f"sample-{pid}.txt")],
+                                  stdout=log, stderr=subprocess.STDOUT, timeout=12, check=False
+                              )
+                      except (OSError, subprocess.SubprocessError) as err:
+                          print(f"Could not sample PID {pid}: {err}", flush=True)
+              except (OSError, subprocess.SubprocessError) as err:
+                  print(f"Could not collect final diagnostics: {err}", flush=True)
+              finally:
+                  try:
+                      os.killpg(proc.pid, signal.SIGTERM)
+                  except ProcessLookupError:
+                      pass
+                  try:
+                      proc.wait(timeout=10)
+                  except subprocess.TimeoutExpired:
+                      try:
+                          os.killpg(proc.pid, signal.SIGKILL)
+                      except ProcessLookupError:
+                          pass
+                      proc.wait(timeout=5)
+              status = 124
+          finally:
+              stop.set()
+              watcher.join(timeout=6)
+
+          print(f"[{stamp()}] Xcode diagnostic exit status: {status}", flush=True)
+          sys.exit(status if status >= 0 else 128 - status)
+          PY
+
+      - name: Preserve Xcode diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: operit2-ios-xcode-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/operit-ios-diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Package the unsigned iOS app
+        run: |
+          python3 -u - <<'PY'
+          import sys
+          sys.path.insert(0, "tools/build_scripts")
+          import build_flutter_ios as ios
+          print(ios.package_ios_app(ios.DIST_DIR / ios.release_asset_name("app", "ios", "arm64", "zip")))
+          PY
 
       - name: Upload unsigned iOS app artifact
         uses: actions/upload-artifact@v4
