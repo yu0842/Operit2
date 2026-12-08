@@ -1,0 +1,142 @@
+name: iOS Plugin Sync Diagnostics
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - diagnostics/ios-xcode-live-20261208
+    paths:
+      - .github/workflows/ios-plugin-sync-diagnostics.yml
+
+permissions:
+  contents: read
+
+jobs:
+  plugin-sync:
+    runs-on: macos-15
+    timeout-minutes: 75
+    env:
+      RUSTFLAGS: -Awarnings
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.7.0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+      - name: Restore diagnostic branch Cargo cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/git
+            ~/.cargo/registry
+            core/target
+            apps/flutter/native/operit-flutter-bridge/target
+            hosts/apple/target
+            hosts/web/target
+            target/operit-build-tools
+          key: ${{ runner.os }}-rust-1.95.0-cargo-ios-plugin-diagnostic-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-rust-1.95.0-cargo-ios-
+      - name: Install same host toolchain and plugin compiler
+        run: |
+          brew install llvm@23 lld@23 cmake ninja
+          echo "$(brew --prefix llvm@23)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld@23)/bin" >> "$GITHUB_PATH"
+          npm install --prefix .ci-tools/typescript typescript@5.9.2 --no-save
+      - uses: emscripten-core/setup-emsdk@v16
+        with:
+          version: 5.0.1
+      - name: Sync runtime plugins without Flutter or Xcode
+        timeout-minutes: 22
+        run: |
+          mkdir -p "$RUNNER_TEMP/plugin-sync-diagnostics"
+          python3 -u - <<'PY' 2>&1 | tee "$RUNNER_TEMP/plugin-sync-diagnostics/sync.log"
+          import datetime, os, shlex, signal, subprocess, sys, threading
+          from pathlib import Path
+
+          diag = Path(os.environ["RUNNER_TEMP"]) / "plugin-sync-diagnostics"
+          path = Path("plugins/tools/sync_plugin_packages.py")
+          original = path.read_bytes()
+          # Stream stderr as well as stdout from the existing command wrapper.
+          # The working-tree change is temporary and never committed.
+          needle = b"command, cwd=str(cwd), env=env, stderr=subprocess.PIPE, text=True, errors="
+          if original.count(needle) != 1:
+              raise RuntimeError("Expected a single plugin command wrapper")
+          updated = original.replace(needle, b"command, cwd=str(cwd), env=env, text=True, errors=")
+          import ast
+          ast.parse(updated, filename=str(path))
+          cmd = [sys.executable, "-u", str(path), "--source", "runtime", "--no-hot-reload"]
+          print(shlex.join(cmd), flush=True)
+          stop = threading.Event()
+
+          def capture(pid):
+              listing = subprocess.run(
+                  ["/bin/ps", "-axww", "-o", "pid=,ppid=,pgid=,etime=,time=,%cpu=,state=,command="],
+                  capture_output=True, text=True, timeout=5, check=True
+              ).stdout
+              with (diag / "processes.log").open("a", encoding="utf-8") as log:
+                  log.write(f"\n[{datetime.datetime.now(datetime.timezone.utc).isoformat()}]\n")
+                  for line in listing.splitlines():
+                      fields = line.split(None, 7)
+                      if len(fields) == 8 and fields[2] == str(pid):
+                          log.write(line + "\n")
+
+          def periodic(pid):
+              while not stop.is_set():
+                  try:
+                      capture(pid)
+                  except (OSError, subprocess.SubprocessError) as error:
+                      print(f"Process snapshot unavailable: {error}", flush=True)
+                  stop.wait(20)
+
+          path.write_bytes(updated)
+          try:
+              env = dict(os.environ, PYTHONUNBUFFERED="1")
+              env["EMXX"] = str(Path(os.environ["EMSDK"]) / "upstream/emscripten/em++")
+              p = subprocess.Popen(cmd, env=env, start_new_session=True)
+              watcher = threading.Thread(target=periodic, args=(p.pid,), daemon=True)
+              watcher.start()
+              try:
+                  code = p.wait(timeout=18 * 60)
+              except subprocess.TimeoutExpired:
+                  print("Plugin sync diagnostic deadline reached", flush=True)
+                  try:
+                      capture(p.pid)
+                  except (OSError, subprocess.SubprocessError) as error:
+                      print(f"Final snapshot unavailable: {error}", flush=True)
+                  finally:
+                      try:
+                          os.killpg(p.pid, signal.SIGTERM)
+                          p.wait(timeout=8)
+                      except subprocess.TimeoutExpired:
+                          os.killpg(p.pid, signal.SIGKILL)
+                          p.wait(timeout=5)
+                      except ProcessLookupError:
+                          pass
+                  code = 124
+              finally:
+                  stop.set()
+                  watcher.join(timeout=6)
+          finally:
+              path.write_bytes(original)
+          sys.exit(code if code >= 0 else 128 - code)
+          PY
+      - name: Preserve plugin sync evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: operit2-plugin-sync-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plugin-sync-diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
