@@ -218,6 +218,7 @@ jobs:
           key: ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN_VERSION }}-cargo-ios-${{ github.run_id }}-${{ hashFiles('core/Cargo.lock', 'core/crates/**/Cargo.toml', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock', 'apps/flutter/native/operit-flutter-bridge/Cargo.toml', 'hosts/apple/Cargo.lock', 'hosts/apple/Cargo.toml', 'hosts/web/Cargo.lock', 'hosts/web/Cargo.toml') }}
 
       - name: Prepare Flutter and CocoaPods without building
+        timeout-minutes: 40
         run: |
           mkdir -p "$RUNNER_TEMP/operit-ios-diagnostics"
           python3 -u - <<'PY' 2>&1 | tee "$RUNNER_TEMP/operit-ios-diagnostics/flutter-config.log"
@@ -230,7 +231,18 @@ jobs:
           flutter = ios.flutter_command()
           ios.generate_dart_proxy_artifacts()
           ios.prepare_python_command()
-          ios.flutter_pub_get()
+          import time
+          for attempt in range(1, 4):
+              print(f"Flutter dependency download: attempt {attempt}/3", flush=True)
+              try:
+                  ios.flutter_pub_get()
+                  break
+              except RuntimeError:
+                  if attempt == 3:
+                      raise
+                  delay = 15 * attempt
+                  print(f"Dependency download failed; retrying in {delay} seconds", flush=True)
+                  time.sleep(delay)
           ios.run([flutter, "build", "ios", "--release", "--no-pub", "--no-codesign", "--config-only", "-v"],
                   cwd=ios.FLUTTER_APP_DIR)
           PY
