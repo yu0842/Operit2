@@ -57,6 +57,10 @@ jobs:
       - uses: emscripten-core/setup-emsdk@v16
         with:
           version: 5.0.1
+      - name: Prepare the repository Python interpreter
+        run: |
+          python3 -c "import sys; sys.path.insert(0, 'tools/build_scripts'); from common import prepare_python_command; prepare_python_command()"
+          test -x .venv/bin/python
       - name: Sync runtime plugins without Flutter or Xcode
         timeout-minutes: 22
         run: |
