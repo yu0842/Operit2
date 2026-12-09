@@ -280,12 +280,25 @@ jobs:
 
           def snapshot():
               listing = subprocess.run(
-                  ["/bin/ps", "-axo", "pid,ppid,pgid,etime,time,%cpu,state,comm"],
+                  ["/bin/ps", "-axww", "-o", "pid=,ppid=,pgid=,etime=,time=,%cpu=,state=,command="],
                   capture_output=True, text=True, timeout=5, check=True
               ).stdout
+              # SWBBuildService starts a separate process group; follow parent IDs.
+              rows = [line.split(None, 7) for line in listing.splitlines()]
+              rows = [row for row in rows if len(row) == 8 and row[0].isdigit()]
+              descendants = {str(proc.pid)}
+              while True:
+                  expanded = descendants | {row[0] for row in rows if row[1] in descendants}
+                  if expanded == descendants:
+                      break
+                  descendants = expanded
+              selected = [row for row in rows if row[0] in descendants]
               with (diag / "processes.log").open("a", encoding="utf-8") as log:
-                  log.write(f"\n[{stamp()}] xcodebuild PID/PGID {proc.pid}\n{listing}")
-              print(f"[{stamp()}] Saved process snapshot", flush=True)
+                  log.write(f"\n[{stamp()}] xcodebuild PID {proc.pid}\n")
+                  for row in selected:
+                      log.write(" ".join(row) + "\n")
+              print(f"[{stamp()}] Saved process snapshot ({len(selected)} processes)", flush=True)
+              return selected
 
           def periodic():
               while not stop.is_set():
@@ -302,12 +315,12 @@ jobs:
           except subprocess.TimeoutExpired:
               print(f"[{stamp()}] Diagnostic deadline reached; sampling before cancellation", flush=True)
               try:
-                  snapshot()
-                  listing = subprocess.run(
-                      ["/usr/bin/pgrep", "-x", "SWBBuildService"], capture_output=True,
-                      text=True, timeout=5, check=False
-                  ).stdout
-                  for pid in [str(proc.pid), *listing.split()[:2]]:
+                  processes = snapshot()
+                  related = [row[0] for row in reversed(processes) if any(
+                      term in row[7].lower() for term in
+                      ("node", "corepack", "pnpm", "python", "dartvm", "dart-sdk", "swbbuildservice")
+                  )]
+                  for pid in [str(proc.pid), *related[:5]]:
                       try:
                           with (diag / "sampling-status.log").open("a", encoding="utf-8") as log:
                               subprocess.run(
@@ -351,6 +364,12 @@ jobs:
 
       - name: Package the unsigned iOS app
         run: |
+          # Match Flutter's post-build copy when invoking xcodebuild directly.
+          source="apps/flutter/app/build/ios/Release-iphoneos/Runner.app"
+          destination="apps/flutter/app/build/ios/iphoneos/Runner.app"
+          test -d "$source"
+          mkdir -p "$destination"
+          rsync -a --delete "$source/" "$destination/"
           python3 -u - <<'PY'
           import sys
           sys.path.insert(0, "tools/build_scripts")
