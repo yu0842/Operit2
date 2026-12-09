@@ -247,6 +247,42 @@ jobs:
                   cwd=ios.FLUTTER_APP_DIR)
           PY
 
+      - name: Make the Flutter hook dependency install noninteractive
+        run: |
+          python3 -u - <<'PY'
+          import ast, os
+          from pathlib import Path
+
+          script = Path("plugins/tools/sync_plugin_packages.py")
+          source = script.read_text(encoding="utf-8")
+          anchor = "    print(f\"RUN-CMD: (cd {cwd}) {command_text}\")\n"
+          assert source.count(anchor) == 1, "Plugin command wrapper changed"
+          log_path = Path(os.environ["RUNNER_TEMP"]) / "operit-ios-diagnostics" / "plugin-pnpm-install.log"
+          patch = r'''
+              if list(command[1:]) == ["pnpm", "install", "--frozen-lockfile"]:
+                  install_env = dict(env if env is not None else os.environ)
+                  install_env.update(CI="true", COREPACK_ENABLE_DOWNLOAD_PROMPT="0")
+                  with open(__OPERIT_DIAG_LOG__, "a", encoding="utf-8", buffering=1) as log:
+                      log.write(f"RUN-CMD: (cd {cwd}) {command_text}\n")
+                      try:
+                          result = subprocess.run(
+                              [*command, "--reporter=append-only"], cwd=str(cwd),
+                              env=install_env, stdin=subprocess.DEVNULL, stdout=log,
+                              stderr=subprocess.STDOUT, timeout=240, check=False,
+                          )
+                      except subprocess.TimeoutExpired:
+                          log.write(f"TIMEOUT: (cd {cwd}) {command_text}\n")
+                          raise
+                      log.write(f"EXIT {result.returncode}: (cd {cwd}) {command_text}\n")
+                  if result.returncode:
+                      raise RuntimeError(f"Dependency install failed with exit code {result.returncode}: {cwd}")
+                  return
+          '''.replace("__OPERIT_DIAG_LOG__", repr(str(log_path)))
+          updated = source.replace(anchor, anchor + patch, 1)
+          ast.parse(updated, filename=str(script))
+          script.write_text(updated, encoding="utf-8")
+          PY
+
       - name: Diagnose Xcode Release build with live output
         working-directory: apps/flutter/app/ios
         timeout-minutes: 35
